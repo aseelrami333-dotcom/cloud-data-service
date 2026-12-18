@@ -308,7 +308,10 @@ elif page == "5. Results":
     c4.metric("Duplicate rows", m["duplicate_rows"])
 
     st.subheader("Numeric columns")
-    st.dataframe(pd.DataFrame(result["numeric_stats"]).T, use_container_width=True)
+
+    stats = pd.DataFrame(result["numeric_stats"]).T
+    order = [c for c in ["min", "max", "mean"] if c in stats.columns]
+    st.dataframe(stats[order], use_container_width=True)
 
     st.download_button(
         "⬇ Download result (JSON)",
