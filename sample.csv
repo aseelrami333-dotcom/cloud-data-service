@@ -1,0 +1,12 @@
+
+InvoiceNo,Product,Quantity,Price,Country,Date
+1001,Bread,2,1.5,UK,2024-01-05
+1001,Milk,1,0.9,UK,2024-01-05
+1002,Bread,1,1.5,France,2024-01-06
+1003,Eggs,12,0.2,UK,2024-01-07
+1003,Eggs,12,0.2,UK,2024-01-07
+1004,Milk,,0.9,Germany,2024-01-08
+1005,Cheese,1,,UK,2024-02-01
+1006,Bread,3,1.5,,2024-02-02
+1007,Milk,2,0.9,France,2024-02-03
+1008,Butter,1,2.1,UK,2024-02-04

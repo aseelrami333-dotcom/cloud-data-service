@@ -1,0 +1,6 @@
+.streamlit/secrets.toml
+venv/
+jobs.json
+__pycache__/
+*.csv
+!sample.csv
