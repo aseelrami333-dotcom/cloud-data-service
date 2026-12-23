@@ -9,7 +9,7 @@ A web service where the user can upload a dataset, clean it, run analytics jobs 
 ## Team
 - Aseel Abu Sallout: web application and AWS integration
 - Nour Dalloul
-- Zainab Mamdouh
+- Zainab Abu Hassira
 
 ## Features
 - Upload CSV, JSON or Parquet files, or use a file that is already on S3
