@@ -3,6 +3,7 @@ import json
 from decimal import Decimal
 
 import boto3
+import pandas as pd
 import streamlit as st
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 
@@ -48,13 +49,47 @@ def upload_dataset(file_name, file_bytes):
 
 
 def list_datasets():
-    """List the files that are already in S3 under uploads/."""
-    answer = s3.list_objects_v2(Bucket=BUCKET, Prefix="uploads/")
-    files = []
-    for obj in answer.get("Contents", []):
-        if obj["Key"] != "uploads/":
-            files.append({"key": obj["Key"], "size_mb": round(obj["Size"] / 1024 / 1024, 2)})
-    return files
+    """List the datasets in S3 under uploads/.
+    A file directly in uploads/ is one dataset.
+    A folder inside uploads/ (for example uploads/flights/ with many Parquet files) is ONE dataset."""
+    files, folders = [], {}
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET, Prefix="uploads/"):
+        for obj in page.get("Contents", []):
+            key = obj["Key"]
+            if key.endswith("/"):
+                continue
+            parts = key.split("/")
+            if len(parts) == 2:                          # uploads/file.csv
+                files.append({"key": key, "size_mb": round(obj["Size"] / 1024 / 1024, 2),
+                              "is_folder": False, "first_file": key, "files": 1})
+            else:                                        # uploads/folder/part-1.parquet
+                folder = f"uploads/{parts[1]}/"
+                f = folders.setdefault(folder, {"key": folder, "size_mb": 0, "is_folder": True,
+                                                "first_file": key, "files": 0})
+                f["size_mb"] += obj["Size"] / 1024 / 1024
+                f["files"] += 1
+    for f in folders.values():
+        f["size_mb"] = round(f["size_mb"], 2)
+    return files + list(folders.values())
+
+
+def preview_parquet(key, rows):
+    """Read only the first rows of a big Parquet file, without downloading all of it."""
+    import pyarrow.fs
+    import pyarrow.parquet as pq
+    fs = pyarrow.fs.S3FileSystem(access_key=_cfg["access_key_id"],
+                                 secret_key=_cfg["secret_access_key"], region=_cfg["region"])
+    with fs.open_input_file(f"{BUCKET}/{key}") as f:
+        batch = next(pq.ParquetFile(f).iter_batches(batch_size=rows))
+    df = batch.to_pandas()
+    # Use simple column types, so the cleaning page works the same as with CSV files
+    for col in df.columns:
+        dtype = df[col].dtype
+        if isinstance(dtype, pd.CategoricalDtype) or pd.api.types.is_string_dtype(dtype):
+            df[col] = df[col].astype(object)
+        elif pd.api.types.is_extension_array_dtype(dtype) and pd.api.types.is_numeric_dtype(dtype):
+            df[col] = df[col].astype("float64")
+    return df
 
 
 def open_dataset(key):

@@ -84,18 +84,29 @@ if page == "1. Upload Dataset":
         if not files:
             st.info("There are no files in cloud storage yet.")
             st.stop()
-        labels = [f"{f['key'].split('/', 1)[1]}  ({f['size_mb']} MB)" for f in files]
-        choice = st.selectbox("Choose a file from S3", labels)
+
+        def label(f):
+            name = f["key"].split("/", 1)[1]
+            if f["is_folder"]:
+                return f"📁 {name}  ({f['files']} files, {f['size_mb']} MB)"
+            return f"{name}  ({f['size_mb']} MB)"
+
+        labels = [label(f) for f in files]
+        choice = st.selectbox("Choose a dataset from S3", labels)
         chosen = files[labels.index(choice)]
-        if st.button("Load this file"):
+        if st.button("Load this dataset"):
             name = chosen["key"].split("/", 1)[1]
-            big = chosen["size_mb"] > BIG_FILE_MB
+            first = chosen["first_file"]
+            big = chosen["is_folder"] or chosen["size_mb"] > BIG_FILE_MB
             try:
-                with st.spinner("Reading the file from cloud storage..."):
-                    df = read_table(name, storage.open_dataset(chosen["key"]),
-                                    max_rows=PREVIEW_ROWS if big else None)
+                with st.spinner("Reading the data from cloud storage..."):
+                    if big and first.lower().endswith(".parquet"):
+                        df = storage.preview_parquet(first, PREVIEW_ROWS)
+                    else:
+                        df = read_table(first, storage.open_dataset(first),
+                                        max_rows=PREVIEW_ROWS if big else None)
             except Exception as e:
-                st.error(f"Could not read the file: {e}")
+                st.error(f"Could not read the data: {e}")
                 st.stop()
             remember_dataset(df, name, chosen["key"], preview_only=big)
 
@@ -104,8 +115,8 @@ if page == "1. Upload Dataset":
         df = st.session_state["df"]
         st.caption(f"Stored in cloud storage: {storage.s3_path(st.session_state['s3_key'])}")
         if st.session_state.get("preview_only"):
-            st.warning(f"This is a large file. Only the first {PREVIEW_ROWS} rows are shown here. "
-                       "The full file will be processed by Spark on the cluster.")
+            st.warning(f"This is a large dataset. Only the first {PREVIEW_ROWS} rows are shown here. "
+                       "The full dataset will be processed by Spark on the cluster.")
 
         col1, col2 = st.columns(2)
         col1.metric("Rows" + (" (preview)" if st.session_state.get("preview_only") else ""), df.shape[0])
