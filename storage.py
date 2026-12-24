@@ -15,8 +15,12 @@ _session = boto3.Session(
 )
 s3 = _session.client("s3")
 dynamodb = _session.client("dynamodb")
+emr = _session.client("emr")
 BUCKET = _cfg["bucket"]
 TABLE = _cfg["table"]
+# EMR settings (optional: if there is no cluster id, the local test runner is used)
+EMR_CLUSTER = _cfg.get("emr_cluster_id", "")
+SPARK_SCRIPT = _cfg.get("spark_script", f"s3://{BUCKET}/code/spark_job.py")
 
 _ser = TypeSerializer()
 _des = TypeDeserializer()
@@ -68,6 +72,61 @@ def save_result(job_id, result):
 
 def s3_path(key):
     return f"s3://{BUCKET}/{key}"
+
+
+def read_result(key):
+    """Read a result file (JSON) from S3."""
+    body = s3.get_object(Bucket=BUCKET, Key=key)["Body"].read()
+    return json.loads(body)
+
+
+# ======================= EMR: running Spark jobs =======================
+def emr_ready():
+    """True if a cluster id is written in secrets.toml."""
+    return bool(EMR_CLUSTER)
+
+
+def core_workers():
+    """Number of running worker (CORE) machines in the cluster."""
+    try:
+        answer = emr.list_instances(ClusterId=EMR_CLUSTER, InstanceGroupTypes=["CORE"],
+                                    InstanceStates=["RUNNING"])
+        return len(answer["Instances"])
+    except Exception:
+        return None
+
+
+def submit_spark_step(job_id, analysis, params, output_key):
+    """Send the job to the EMR cluster as a spark-submit step and return the step id."""
+    args = ["spark-submit", SPARK_SCRIPT,
+            "--job-id", job_id,
+            "--input", params["input_s3"],
+            "--analysis", analysis,
+            "--params", json.dumps(params),
+            "--output", s3_path(output_key)]
+    workers = core_workers()
+    if workers:
+        args += ["--workers", str(workers)]
+    answer = emr.add_job_flow_steps(
+        JobFlowId=EMR_CLUSTER,
+        Steps=[{"Name": f"job-{job_id}",
+                "ActionOnFailure": "CONTINUE",          # a failed job must not stop the cluster
+                "HadoopJarStep": {"Jar": "command-runner.jar", "Args": args}}])
+    return answer["StepIds"][0]
+
+
+def step_status(step_id):
+    """State of an EMR step: PENDING, RUNNING, COMPLETED, FAILED, CANCELLED ..."""
+    status = emr.describe_step(ClusterId=EMR_CLUSTER, StepId=step_id)["Step"]["Status"]
+    times = status.get("Timeline", {})
+    fail = status.get("FailureDetails", {})
+    reason = " ".join(x for x in [fail.get("Reason"), fail.get("Message")] if x)
+    if fail.get("LogFile"):
+        reason += f" (log: {fail['LogFile']})"
+    return {"state": status["State"],
+            "start": times.get("StartDateTime"),
+            "end": times.get("EndDateTime"),
+            "reason": reason or status.get("StateChangeReason", {}).get("Message", "")}
 
 
 # ======================= DynamoDB: job records =======================

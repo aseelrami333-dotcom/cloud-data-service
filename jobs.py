@@ -41,9 +41,67 @@ def update_job(job_id, **changes):
     storage.update_job(job_id, changes)
 
 
+def run_job(job_id, df, analysis, params):
+    """Run on the EMR cluster if it is set in secrets.toml, otherwise use the local test runner."""
+    if storage.emr_ready():
+        run_emr(job_id, analysis, params)
+    else:
+        run_local(job_id, df, analysis, params)
+
+
 # ------------------------------------------------------------------
-# TEMPORARY local runner (pretends to be Spark).
-# Later this will be replaced by sending the job to the EMR cluster.
+# Real runner: sends the job to Spark on the EMR cluster.
+# The website updates the job status in DynamoDB; Spark only writes the result file.
+# ------------------------------------------------------------------
+EMR_STATES_FAILED = ("FAILED", "CANCELLED", "INTERRUPTED", "CANCEL_PENDING")
+
+
+def run_emr(job_id, analysis, params):
+    """QUEUED (step waiting) -> RUNNING (Spark working) -> COMPLETED / FAILED."""
+    def worker():
+        try:
+            # a quick check, so we don't send a job that will surely fail
+            if analysis == "Classification" and not params.get("target"):
+                raise ValueError("Classification needs a target column.")
+
+            key = f"results/{job_id}.json"
+            step_id = storage.submit_spark_step(job_id, analysis, params, key)
+            update_job(job_id, emr_step_id=step_id)
+
+            running = False
+            while True:
+                time.sleep(5)
+                info = storage.step_status(step_id)
+                state = info["state"]
+
+                if state == "RUNNING" and not running:
+                    running = True
+                    update_job(job_id, status="RUNNING", started_at=now())
+
+                elif state == "COMPLETED":
+                    result = storage.read_result(key)
+                    duration = None
+                    if info["start"] and info["end"]:
+                        duration = round((info["end"] - info["start"]).total_seconds(), 2)
+                    changes = dict(status="COMPLETED", finished_at=now(), duration_sec=duration,
+                                   result=result, result_s3=storage.s3_path(key))
+                    if not running:
+                        changes["started_at"] = now()
+                    update_job(job_id, **changes)
+                    return
+
+                elif state in EMR_STATES_FAILED:
+                    update_job(job_id, status="FAILED", finished_at=now(),
+                               error=f"Spark step {state}: {info['reason']}")
+                    return
+        except Exception as e:
+            update_job(job_id, status="FAILED", finished_at=now(), error=str(e))
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+# ------------------------------------------------------------------
+# Local test runner (used only when no EMR cluster is set).
 # ------------------------------------------------------------------
 def demo_result(df, analysis, params):
     """A simple result computed locally, until the real Spark code is ready."""

@@ -238,7 +238,7 @@ elif page == "3. Run Analytics":
 
     if st.button("▶ Run job"):
         job_id = jobs.create_job(st.session_state["file_name"], analysis, params)
-        jobs.run_local(job_id, data, analysis, params)
+        jobs.run_job(job_id, data, analysis, params)
         st.success(f"Job **{job_id}** submitted! Go to **4. Job Monitor** to follow it.")
 
 # =====================================================================
@@ -296,22 +296,77 @@ elif page == "5. Results":
         st.caption(f"Result saved in cloud storage: {job['result_s3']}")
     st.json(job["params"])
 
-    result = job["result"]
+    result = job.get("result") or {}
     st.caption(result.get("mode", ""))
+    if result.get("workers") is not None:
+        st.write(f"**Workers:** {result['workers']}  |  **Spark time:** {result.get('execution_time_sec')} s")
 
     st.subheader("Data measures")
-    m = result["measures"]
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Rows", m["rows"])
-    c2.metric("Columns", m["columns"])
-    c3.metric("Missing cells", m["missing_cells"])
-    c4.metric("Duplicate rows", m["duplicate_rows"])
+    m = result.get("measures", {})
+    if "rows_before" in m:                      # result from Spark
+        c1, c2, c3, c4, c5 = st.columns(5)
+        c1.metric("Rows before", m["rows_before"])
+        c2.metric("Rows after", m["rows_after"])
+        c3.metric("Columns", m["columns"])
+        c4.metric("Missing values", m["missing_values"])
+        c5.metric("Duplicates removed", m["duplicate_rows_removed"])
+    elif m:                                     # old result from the local test
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Rows", m.get("rows"))
+        c2.metric("Columns", m.get("columns"))
+        c3.metric("Missing cells", m.get("missing_cells"))
+        c4.metric("Duplicate rows", m.get("duplicate_rows"))
 
-    st.subheader("Numeric columns")
+    if result.get("numeric_stats"):
+        st.subheader("Numeric columns")
+        stats = pd.DataFrame(result["numeric_stats"]).T
+        order = [c for c in ["min", "max", "mean"] if c in stats.columns]
+        st.dataframe(stats[order], use_container_width=True)
 
-    stats = pd.DataFrame(result["numeric_stats"]).T
-    order = [c for c in ["min", "max", "mean"] if c in stats.columns]
-    st.dataframe(stats[order], use_container_width=True)
+    out = result.get("output")
+    if out:
+        st.subheader("Analysis result")
+        if job["analysis"] == "Classification":
+            st.write(f"**Model:** {out.get('model')}  |  **Target:** {out.get('target')}")
+            met = out.get("metrics", {})
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("Accuracy", f"{met.get('accuracy', 0):.2%}")
+            c2.metric("F1 score", f"{met.get('f1', 0):.2%}")
+            c3.metric("Precision", f"{met.get('weightedPrecision', 0):.2%}")
+            c4.metric("Recall", f"{met.get('weightedRecall', 0):.2%}")
+            st.caption(f"Training rows: {met.get('training_rows')}  |  Testing rows: {met.get('testing_rows')}"
+                       f"  |  Features: {', '.join(out.get('features', []))}")
+
+        elif job["analysis"] == "K-Means Clustering":
+            sil = out.get("silhouette")
+            c1, c2 = st.columns(2)
+            c1.metric("Clusters (k)", out.get("k"))
+            c2.metric("Silhouette", "-" if sil is None else f"{sil:.3f}")
+            sizes = pd.DataFrame(list(out.get("cluster_sizes", {}).items()), columns=["Cluster", "Rows"])
+            st.bar_chart(sizes, x="Cluster", y="Rows")
+            st.caption(f"Features used: {', '.join(out.get('feature_columns', []))}")
+
+        elif job["analysis"] == "FP-Growth (Association Rules)":
+            st.metric("Transactions", out.get("transactions_count"))
+            items = pd.DataFrame(out.get("frequent_itemsets", []))
+            if not items.empty:
+                items["items"] = items["items"].apply(", ".join)
+                st.write("**Frequent itemsets**")
+                st.dataframe(items, use_container_width=True)
+            rules = pd.DataFrame(out.get("association_rules", []))
+            if not rules.empty:
+                rules["antecedent"] = rules["antecedent"].apply(", ".join)
+                rules["consequent"] = rules["consequent"].apply(", ".join)
+                st.write("**Association rules**")
+                st.dataframe(rules, use_container_width=True)
+            else:
+                st.info("No rules found with confidence 0.8 or more.")
+
+        elif job["analysis"] == "Time-based Aggregation":
+            agg = pd.DataFrame(out.get("aggregations", []))
+            if not agg.empty:
+                st.line_chart(agg, x="period", y="sum")
+                st.dataframe(agg, use_container_width=True)
 
     st.download_button(
         "⬇ Download result (JSON)",
