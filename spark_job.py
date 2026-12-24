@@ -369,42 +369,41 @@ def run_classification(df, params):
         if field.name == target
     )
 
+    
     # Define supported feature types
     numeric_types = {
         "byte", "short", "integer", "long",
         "float", "double", "decimal"
     }
 
+    # Exclude target and unnecessary columns from features
+    excluded_feature_columns = {
+        target,
+        "arr_delay_min",
+        "tail_number"
+    }
+
     numeric_fields = [
         field for field in df.schema.fields
-        if field.name != target
+        if field.name not in excluded_feature_columns
         and field.dataType.typeName() in numeric_types
     ]
 
     boolean_fields = [
         field for field in df.schema.fields
-        if field.name != target
+        if field.name not in excluded_feature_columns
         and field.dataType.typeName() == "boolean"
     ]
 
     categorical_fields = [
         field for field in df.schema.fields
-        if field.name != target
+        if field.name not in excluded_feature_columns
         and field.dataType.typeName() == "string"
     ]
 
     feature_fields = (
         numeric_fields + boolean_fields + categorical_fields
     )
-
-    excluded = {
-        "arr_delay_min", "arr_hhmm", "actual_elapsed_min",
-        "air_time_min", "wheels_on_hhmm", "taxi_in_min",
-        "delay_carrier_min", "delay_weather_min", "delay_nas_min",
-        "delay_security_min", "delay_late_aircraft_min",
-        "tail_number"
-    }
-    feature_fields = [f for f in feature_fields if f.name not in excluded]
 
     if not feature_fields:
         raise ValueError(
